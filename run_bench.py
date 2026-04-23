@@ -5,6 +5,7 @@ import json
 import subprocess
 import time
 import random
+import socket
 from datetime import datetime
 from operator import itemgetter
 
@@ -56,11 +57,16 @@ def init_stacks(stacks_conf, server_ip, server_hostname, server_pw_path):
         for subclass in kls.__subclasses__():
             yield from get_subclasses(subclass)
             yield subclass
-    all_stacks_kls = set(get_subclasses(stack.Stack))
-    for kls in all_stacks_kls:
-        stacks_dict[kls.NAME] = kls(server_ip=server_ip, server_hostname=server_hostname,
-                                    server_pw_path=server_pw_path,
-                                    **stacks_conf.get(kls.NAME, {}))
+    all_stacks_kls = {cls.NAME: cls for cls in get_subclasses(stack.Stack)}
+    for stack_name in stacks_conf.keys():
+        if stack_name in all_stacks_kls:
+            kls = all_stacks_kls[stack_name]
+            stacks_dict[kls.NAME] = kls(
+                server_ip=server_ip,
+                server_hostname=server_hostname,
+                server_pw_path=server_pw_path,
+                **stacks_conf.get(kls.NAME, {})
+            )
     return stacks_dict
 
 
@@ -70,7 +76,7 @@ def set_kernel_params(kernel_params, server_hostname, server_pw_path):
         subprocess.run("sudo sysctl -w {}=\"{}\"".format(param, value), shell=True, check=True)
         subprocess.run(get_remote_cmd_sudo(server_hostname, server_pw_path, "sudo sysctl -w {}=\\\"{}\\\"".format(param, value)), 
             shell=True, check=True)
-
+        
 
 def main():
     args = get_prog_args()
@@ -106,7 +112,12 @@ def main():
     
     try:
         # set up results dir on server-side
-        subprocess.run(get_remote_cmd(server_hostname, ["mkdir", experiment_results_dir]), check=True)
+        try:
+            subprocess.run(get_remote_cmd(server_hostname, ["mkdir", experiment_results_dir]), check=True)
+        except:
+            pass 
+        
+        print("result directory created")
         for conf in [args.stacks_conf, args.general_conf, args.exp_conf]:
             subprocess.run(get_scp_file_to_remote_cmd(server_hostname, conf, experiment_results_dir), check=True)
 
@@ -114,19 +125,21 @@ def main():
             combi_name, combi_stacks  = itemgetter("name", "stacks")(combi)
             combi_results_dir = os.path.join(experiment_results_dir, combi_name)
             subprocess.run(get_remote_cmd(server_hostname, ["mkdir", combi_results_dir]), check=True)
-
+            print("created stack combination directory to store result for a combination")
             random.shuffle(combi_stacks)
 
             successful_trials = 0
             failed_trials = 0
             while successful_trials < num_trials and failed_trials < int(num_trials * 2): # retries
                 # run a trial for stack combination
+                print("running a trial for stack combination")
                 trial_datetime = datetime.now().strftime("%Y-%m-%d:%H:%M:%S")
                 trial_results_dir = os.path.join(combi_results_dir, trial_datetime)
                 subprocess.run(get_remote_cmd(server_hostname, ["mkdir", trial_results_dir]), check=True)
 
                 try:                
                     # start servers
+                    print("start the server")
                     stack_processes = []
                     for stack in combi_stacks:
                         stack_name, stack_cc_algo, stack_port_no = itemgetter("name", "cc_algo", "port_no")(stack)
@@ -138,10 +151,14 @@ def main():
                         else:
                             proc = stacks_kls[stack_name].run_remote_server(stack_port_no, stack_cc_algo, flow_duration_s + 5)
                         stack_processes.append(proc)
-
+                    
                     time.sleep(2) # wait for servers to start
+                    print("testing whether server started or not !")
+                    ports = [stack["port_no"] for stack in combi_stacks]
+                   # test_server_once(server_ip, ports)
 
                     # start tcpdump
+                    print("starting tcpdump")
                     if has_veth:
                         tcpdump_veth_output_file = os.path.join(trial_results_dir, VETH_PCAP_FILENAME)
                         tcpdump_veth = TCPDump(server_hostname, server_ip, virtual_interface, tcpdump_veth_output_file)
@@ -150,6 +167,7 @@ def main():
                     tcpdump_interface = TCPDump(server_hostname, server_ip, interface, tcpdump_interface_output_file)
                     tcpdump_interface.start()
 
+                    print("tcpdump started successfully and starting clients!")
                     # start clients
                     for stack in combi_stacks:
                         stack_name, stack_cc_algo, stack_port_no = itemgetter("name", "cc_algo", "port_no")(stack)
@@ -160,10 +178,13 @@ def main():
                     for proc in stack_processes:
                         proc.wait()
 
+                    print("all proccesses are completed!")
                     # stop tcpdump
                     tcpdump_interface.stop()
                     if has_veth:
                         tcpdump_veth.stop()
+                    
+                
 
                     subprocess.run(get_remote_cmd(server_hostname,
                         ["python3", os.path.join(server_repo_path, "parse", "parse_pcap.py"),
@@ -175,24 +196,27 @@ def main():
                     
                     successful_trials += 1
                 
-                except:
+                except Exception as e:
+                    print(f"exception caught is {e}")
                     time.sleep(flow_duration_s) # wait for servers to timeout
 
                     # reset interface
-                    subprocess.run(["sudo", "ip", "link", "set", "dev", interface, "down"], check=True)
-                    subprocess.run(["sudo", "ip", "link", "set", "dev", interface, "up"], check=True)
+                    print("reseting the interface !")
+                    # subprocess.run(["sudo", "ip", "link", "set", "dev", interface, "down"], check=True)
+                    # subprocess.run(["sudo", "ip", "link", "set", "dev", interface, "up"], check=True)
                     clear_netem(server_hostname, server_pw_path, server_ip, interface, server_ingress_interface, virtual_interface)
                     set_netem(server_hostname, server_pw_path, server_ip, interface, 
                         server_ingress_interface, exp_conf["netem_conf"], virtual_interface)
-
+                    
                     # kill processes
                     subprocess.run(get_remote_cmd(server_hostname, ["pkill", "tcpdump"]))
 
                     # delete trial
-                    subprocess.run(get_remote_cmd(
-                        server_hostname, ["rm", "-rf", trial_results_dir]
-                    ))
+                    # subprocess.run(get_remote_cmd(
+                    #     server_hostname, ["rm", "-rf", trial_results_dir]
+                    # ))
                     failed_trials += 1
+                    print(f"failed trial {failed_trials}")
 
     finally:
         # clean up

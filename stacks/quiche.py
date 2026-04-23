@@ -7,6 +7,7 @@ class Quiche(Stack):
     NAME = "quiche"
     CUBIC = "cubic"
     RENO = "reno"
+    BBR = "bbr"
 
     def __init__(self, server_ip, server_hostname, server_pw_path,
                  server_cargo_path, server_path, server_cert_path, server_key_path,
@@ -40,32 +41,49 @@ class Quiche(Stack):
     def run_server_cmd(self, port_no, cc_algo, duration_s):
         return map(str, [
             "timeout", duration_s,
-            "{} run --manifest-path={} --bin quiche-server --".format(self.server_cargo_path, self.server_path),
-            "--cert {}".format(self.server_cert_path), "--key {}".format(self.server_key_path),
-            "--listen 0.0.0.0:{}".format(port_no), "--root {}".format(self.server_static_file_dir),
-            "--index {}".format(self.server_static_filename), "--cc-algorithm {}".format(cc_algo)
+            self.server_path,
+            "--cert", self.server_cert_path,
+            "--key", self.server_key_path,
+            "--listen", "0.0.0.0:{}".format(port_no),
+            "--root", self.server_static_file_dir,
+            "--index", self.server_static_filename,
+            "--cc-algorithm", cc_algo
         ])
+
 
     def run_server_cmd_wlogs(self, port_no, cc_algo, duration_s, log_path):
         log_dir = os.path.dirname(log_path)
+
         return map(str, [
-            "export QLOGDIR={};".format(log_dir),
+            "export", "QLOGDIR={};".format(log_dir),
             "timeout", duration_s,
-            "{} run --manifest-path={} --bin quiche-server --".format(self.server_cargo_path, self.server_path),
-            "--cert {}".format(self.server_cert_path), "--key {}".format(self.server_key_path),
-            "--listen 0.0.0.0:{}".format(port_no), "--root {}".format(self.server_static_file_dir),
-            "--index {}".format(self.server_static_filename), "--cc-algorithm {}".format(cc_algo), ";",
-            "mv {} {}".format(os.path.join(log_dir, "*.sqlog"), log_path)
-        ])        
+            self.server_path,
+            "--cert", self.server_cert_path,
+            "--key", self.server_key_path,
+            "--listen", "0.0.0.0:{}".format(port_no),
+            "--root", self.server_static_file_dir,
+            "--index", self.server_static_filename,
+            "--cc-algorithm", cc_algo,
+            ";",
+            "mv", os.path.join(log_dir, "*.sqlog"), log_path
+        ])
+
 
     def run_client_cmd(self, port_no, duration_s):
         return map(str, [
             "timeout", duration_s,
-            "{} run --manifest-path={} --bin quiche-client --".format(self.client_cargo_path, self.client_path),
-            "--no-verify", "https://{}:{}".format(self.server_ip, port_no),
-            "> /dev/null 2>&1"
+            self.client_path,
+            "--no-verify",
+            "https://{}:{}/{}".format(
+                self.server_ip,
+                port_no,
+                self.server_static_filename
+            ),
+            ">",
+            "/dev/null",
+            "2>&1"
         ])
 
     @staticmethod
     def get_cc_algos():
-        return [Quiche.CUBIC, Quiche.RENO]
+        return [Quiche.CUBIC, Quiche.RENO , Quiche.BBR]
